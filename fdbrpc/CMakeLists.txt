@@ -101,7 +101,7 @@ endif()
 
 target_compile_definitions(fdbrpc_sampling PRIVATE -DENABLE_SAMPLING)
 
-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
                                      # x-compiling.
   add_subdirectory(bench EXCLUDE_FROM_ALL)
 endif()

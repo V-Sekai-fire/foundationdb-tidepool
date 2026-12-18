@@ -60,6 +60,7 @@
 #include "fdbserver/core/MoveKeys.h"
 #include "fdbserver/core/Knobs.h"
 #include "fdbserver/kvstore/KVFileUtils.h"
+#include "tidepool_layer.hpp"
 #include "fdbserver/core/ServerDBInfo.h"
 #include "fdbserver/core/FDBSimulationPolicy.h"
 #include "fdbserver/tester/TestEncryptionUtils.h"
@@ -133,7 +134,11 @@ enum {
 	OPT_TRACE_FORMAT, OPT_WHITELIST_BINPATH, OPT_BLOB_CREDENTIALS, OPT_PROXY, OPT_DEPRECATED_CONFIG_PATH, OPT_DEPRECATED_USE_TEST_CONFIG_DB, OPT_DEPRECATED_NO_CONFIG_DB, OPT_FAULT_INJECTION, OPT_PROFILER, OPT_PRINT_SIMTIME,
 	OPT_IP_TRUSTED_MASK,
 	OPT_NEW_CLUSTER_KEY, OPT_AUTHZ_PUBLIC_KEY_FILE, OPT_USE_FUTURE_PROTOCOL_VERSION, OPT_CONSISTENCY_CHECK_URGENT_MODE,
-	OPT_MOCKS3_PERSISTENCE_DIR
+	OPT_MOCKS3_PERSISTENCE_DIR,
+	// The game's own, read by the tidepool role. They are fdbserver options because fdbserver rejects an
+	// unknown one before the role ever sees the command line.
+	OPT_TIDEPOOL_PORT, OPT_TIDEPOOL_PORTS, OPT_TIDEPOOL_DATA, OPT_TIDEPOOL_TERRAIN, OPT_TIDEPOOL_PROC, OPT_TIDEPOOL_NPROC,
+	OPT_TIDEPOOL_NO_RELAY, OPT_TIDEPOOL_TRACE_DIR
 };
 
 CSimpleOpt::SOption g_rgOptions[] = {
@@ -143,6 +148,14 @@ CSimpleOpt::SOption g_rgOptions[] = {
 	{ OPT_SEEDCONNSTRING,        "--seed-connection-string",    SO_REQ_SEP },
 	{ OPT_ROLE,                  "-r",                          SO_REQ_SEP },
 	{ OPT_ROLE,                  "--role",                      SO_REQ_SEP },
+	{ OPT_TIDEPOOL_PORT,         "--port",                      SO_REQ_SEP },
+	{ OPT_TIDEPOOL_PORTS,        "--ports",                     SO_REQ_SEP },
+	{ OPT_TIDEPOOL_DATA,         "--data",                      SO_REQ_SEP },
+	{ OPT_TIDEPOOL_TERRAIN,      "--terrain",                   SO_REQ_SEP },
+	{ OPT_TIDEPOOL_PROC,         "--proc",                      SO_REQ_SEP },
+	{ OPT_TIDEPOOL_NPROC,        "--nproc",                     SO_REQ_SEP },
+	{ OPT_TIDEPOOL_NO_RELAY,     "--no-relay",                  SO_REQ_SEP },
+	{ OPT_TIDEPOOL_TRACE_DIR,    "--trace-directory",           SO_REQ_SEP },
 	{ OPT_PUBLICADDR,            "-p",                          SO_REQ_SEP },
 	{ OPT_PUBLICADDR,            "--public-address",            SO_REQ_SEP },
 	{ OPT_LISTEN,                "-l",                          SO_REQ_SEP },
@@ -988,6 +1001,7 @@ enum class ServerRole {
 	Simulation,
 	SkipListTest,
 	Test,
+	Tidepool,
 	VersionedMapTest,
 	UnitTests
 };
@@ -1230,6 +1244,18 @@ private:
 				allowList.addTrustedSubnet(args.OptionArg());
 				break;
 			}
+			// The game's options are accepted here and read by the tidepool role from the same argv: a
+			// switch case per option exists so the parser does not reject the command line before the role
+			// sees it. Storing them twice would only give the two readers a chance to disagree.
+			case OPT_TIDEPOOL_PORT:
+			case OPT_TIDEPOOL_PORTS:
+			case OPT_TIDEPOOL_DATA:
+			case OPT_TIDEPOOL_TERRAIN:
+			case OPT_TIDEPOOL_PROC:
+			case OPT_TIDEPOOL_NPROC:
+			case OPT_TIDEPOOL_NO_RELAY:
+			case OPT_TIDEPOOL_TRACE_DIR:
+				break;
 			case OPT_VERSION:
 				printVersion();
 				flushAndExit(FDB_EXIT_SUCCESS);
@@ -1275,6 +1301,8 @@ private:
 					role = ServerRole::ConsistencyCheckUrgent;
 				else if (!strcmp(sRole, "unittests"))
 					role = ServerRole::UnitTests;
+				else if (!strcmp(sRole, "tidepool"))
+					role = ServerRole::Tidepool;
 				else if (!strcmp(sRole, "changeclusterkey"))
 					role = ServerRole::ChangeClusterKey;
 				else if (!strcmp(sRole, "mocks3server"))
@@ -2421,6 +2449,11 @@ int main(int argc, char* argv[]) {
 		} else if (role == ServerRole::MockS3Server) {
 			printf("Starting MockS3Server on %s\n", opts.publicAddresses.address.toString().c_str());
 			f = stopAfter(startMockS3ServerReal(opts.publicAddresses.address, opts.mocks3PersistenceDir));
+			g_network->run();
+		} else if (role == ServerRole::Tidepool) {
+			// The game is a layer over this cluster: the world's rows are the database's keys, so the role
+			// needs no recruitment of its own and runs in the loop fdbserver already has.
+			f = stopAfter(tidepool::run(argc, argv, opts.connectionFile->getConnectionString().toString()));
 			g_network->run();
 		}
 

@@ -2,6 +2,26 @@
 
 This file provides guidance to AI coding agents working in this repository.
 
+## This repository
+
+Tidepool — the MMO server challenge's fishing game — on Apple's FoundationDB, a V-Sekai fork. Upstream
+FoundationDB is the database; `layers/tidepool` is the game and the layer that puts its world in the
+database. The challenge's rules are in its `docs/CORE.md` and `docs/PROTOCOL.md`: a 2D 10,000 × 10,000
+world, 20 ticks a second, 100 units/s, players within 150 units (never beyond 155), one server-decided
+action per USE, and a hotspot that jumps 3,000 units every 60 s.
+
+The world's state is FoundationDB keys under the `("tidepool", kind, id)` tuple subspace: a player's
+position, the entity rows, and the USE balances. The authority is a FoundationDB application, so a commit
+is strictly serializable across processes and the rows are readable by anything else that opens the cluster.
+
+Tidepool is a layer, and a role: `layers/tidepool` builds as a library `fdbserver` links, and
+`fdbserver -r tidepool` runs the world in the server's own loop. There is no separate game binary. Its
+options are fdbserver's — `--port`, `--ports`, `--data`, `--terrain`, `--proc`, `--nproc`, `--no-relay` —
+because fdbserver rejects an unknown option before any role sees the command line.
+
+The tree is upstream FoundationDB `main` at 9.0 with a handful of commits on top; `fdbclient/` differs from
+upstream by one line, so an official release's client speaks to this cluster's protocol.
+
 ## Build
 
 ```bash
@@ -57,6 +77,7 @@ Enable simulation tests in cmake: `-DENABLE_SIMULATION_TESTS=ON`
 
 - A `SevError` (Severity 40) `TraceEvent` **fails** a simulation/Joshua run. Use `SevWarnAlways` for "shouldn't happen but non-fatal." Errors carrying an injected fault are auto-downgraded; genuine `SevError`s are not. Expected errors must be suppressed/allowlisted, never emitted at `SevError`.
 - Keep a `TraceEvent` small: any single `detail()` value over 495 bytes is truncated (`...`), and an event whose fields total over 4000 bytes is **dropped entirely** and re-logged as `TraceEventOverflow` — at `SevError` in simulation, so an oversized event *fails the test*. Chunk long payloads (joined lists, command lines, serialized blobs) across multiple events.
+- The `Time` field is `now()`, which does not advance between `co_await`s, so spans within one run-loop slice read as zero. `g_traceBatch` events also carry `MonotonicTime` for this.
 
 ## Architecture
 
@@ -75,6 +96,8 @@ Key types: `Future<T>`, `Promise<T>`, `PromiseStream<T>`, `Reference<T>` (ref-co
 - C++ coroutines: `co_await` is not allowed inside a `catch` handler. Capture the error, exit the catch, then `co_await` outside.
 - Errors are integer codes (`flow/include/flow/error_definitions.h`), not exceptions with messages. When you `catch (Error& e)`, re-throw `actor_cancelled` (and never silently swallow `broken_promise`) — eating cancellation causes hangs and leaks. Transaction retry goes through `tr.onError(e)`, not a bare loop.
 - `StringRef`/`KeyRef`/`ValueRef` are non-owning views into an `Arena`. Returning or storing one past its arena's lifetime is a dangling-reference bug; use `Standalone<>` (or `Key`/`Value`) when you need to own the bytes.
+- `a && b` on `Future<Void>` is `quorum(x, 2, 2)`, not a join: the first error completes it and drops the other input, cancelling it if nothing else holds it, and an already-failed `lhs` discards `rhs` unreferenced. Never accumulate with `f = f && g`; use `waitForAllReady()` to wait for everything regardless of errors.
+- `Subspace::range()` spans `prefix + '\x00'` to `prefix + '\xff'`, so it excludes the subspace's own key: a value written at `s.pack(x)` is not returned by scanning `s.get(x).range()`.
 
 ### Core Subsystems
 
@@ -92,25 +115,12 @@ Key types: `Future<T>`, `Promise<T>`, `PromiseStream<T>`, `Reference<T>` (ref-co
   - `ratekeeper/` — Back-pressure and throttling
   - `workloads/` — Simulation test workloads
 
-### Write Path
-
-Client commit → GRV Proxy (assigns read version) → Commit Proxy (batches, sends to Resolver for conflict check, writes to TLogs) → TLogs (durable WAL) → Storage Servers (pull from TLogs, apply)
-
-### Read Path
-
-Client read → Storage Server (serves from MVCC versioned data or underlying storage engine)
-
-### Recovery
-
-When the transaction system fails, the Cluster Controller drives nine recovery phases (`READING_CSTATE` through `FULLY_RECOVERED`; `UNINITIALIZED` is state 0) defined in `fdbserver/core/include/fdbserver/core/RecoveryState.h`. Recovery reads coordinated state from coordinators, locks old TLogs, recruits the next transaction system, and recovers durable mutations from old log generations.
-
-### Coordinator Consensus
-
-Coordinators implement generation registers in `fdbserver/coordinator/Coordination.cpp`. `CoordinatedState` in `fdbserver/core/CoordinatedState.cpp` performs quorum reads and writes over them for recovery metadata. Coordinators separately participate in leader election, but transaction commits use the resolver/TLog pipeline instead.
-
 ### Simulation Testing
 
-`fdbserver -r simulation` runs the entire cluster in a single process using Sim2, a deterministic simulated network. `BUGGIFY` macros inject faults (delays, failures, corruption). Tests are TOML files that compose workloads. This is FDB's primary testing strategy.
+`fdbserver -r simulation` runs the entire cluster in a single process using Sim2, a deterministic simulated network. `buggify()` calls (`flow/include/flow/Buggify.h`) inject faults (delays, failures, corruption). Tests are TOML files that compose workloads. This is FDB's primary testing strategy.
+
+- Determinism is per seed *and* binary. Any code change shifts the `deterministicRandom()` sequence, so the same seed on a patched binary is a different execution, not an A/B comparison. Reproduce a failure on the unpatched binary, and judge a fix by failure rates over many seeds.
+- A continuation can resume with a different simulated process current than the one that started waiting, e.g. when a future is shared between processes on one simulated machine. Code that binds to `g_simulator->getCurrentProcess()` should capture it on entry and `co_await g_simulator->onProcess(...)` back before binding.
 
 ### Knobs
 
@@ -155,19 +165,14 @@ After writing or changing a bunch of code, make a pass over it one last time to 
 
 ## Code Review
 
-Unless you have specific instructions to the contrary, when asked to review code (named files or a diff), address all of these explicitly:
-
-- What is it trying to accomplish?
-- Is it correct?
-- Are there bugs?
-- Are there omissions?
-- Are there things that could be done better?
-- Should it be LGTM'd? (clear yes / no / not-yet)
+When reviewing, state explicitly: what the change is for, whether it is correct, bugs, omissions, better approaches, and a clear LGTM / no / not-yet. Read a construct's history (`git log -L`, `git blame`) before proposing to change something that looks odd.
 
 ## Branching
 
 PRs target `main`. Release branches receive cherry-picks rather than direct PRs — don't open backport PRs without confirming first.
 
+Branches created on apple/foundationdb must start with `apple/` (convention: `apple/<github-username>/<topic>`); a repository ruleset blocks creating any other branch. Branches on personal forks can still be named anything. Stacked PRs (`gh stack`) require their branches to be on apple/foundationdb rather than a fork.
+
 ## Design Docs
 
-When collaborating on a design doc, at some point reconcile the user's draft against `design/design-doc-template.md` — the template defines the section structure (motivation, design, alternatives, etc.) expected for FDB design docs. Suggest this reconciliation step before the doc is considered finished, not at the very start, so the draft has time to take shape first.
+Before a design doc is considered finished (not at the start), reconcile it against `design/design-doc-template.md`.

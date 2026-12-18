@@ -172,7 +172,7 @@ add_flow_target(EXECUTABLE NAME fdbclient_test SRCS fdbclient_test.cpp)
 register_fdb_unit_tests(fdbclient_test SIMULATION)
 target_link_libraries(fdbclient_test PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,fdbclient>" rapidxml)
 
-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
                                      # x-compiling.
   add_subdirectory(bench EXCLUDE_FROM_ALL)
 endif()

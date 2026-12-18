@@ -23,7 +23,11 @@ if(NOT OPEN_FOR_IDE)
 endif()
 
 if (NOT WIN32 AND NOT OPEN_FOR_IDE)
-  add_dependencies(fdbcli external_client)
+  # external_client is the C binding's separately-linked copy of the client, and the binding is optional:
+  # a build without it has no such target to depend on.
+  if(TARGET external_client)
+    add_dependencies(fdbcli external_client)
+  endif()
 
   if(NOT USE_ASAN)
     # TODO: this is known to fail with ASAN, fix needed

@@ -34,6 +34,13 @@ set(OPENSSL_USE_STATIC_LIBS TRUE)
 if (WIN32)
   set(OPENSSL_MSVC_STATIC_RT ON)
 endif()
+# Debian and Ubuntu ship the static OpenSSL archives this asks for; Nix's OpenSSL builds only the
+# shared ones, and a static search there fails outright. Link the shared libraries when no static
+# archive is on the search path, so the tree configures on both.
+find_library(OPENSSL_CRYPTO_ARCHIVE NAMES libcrypto.a)
+if (OPENSSL_USE_STATIC_LIBS AND NOT OPENSSL_CRYPTO_ARCHIVE)
+  set(OPENSSL_USE_STATIC_LIBS FALSE)
+endif()
 # SSL requires ZLIB
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)

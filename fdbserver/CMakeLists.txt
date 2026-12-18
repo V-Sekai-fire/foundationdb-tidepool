@@ -204,6 +204,9 @@ else()
   target_link_libraries(fdbserver PRIVATE fdbclient sqlite)
 endif()
 
+# The game is a layer over this cluster, run with `-r tidepool`.
+target_link_libraries(fdbserver PRIVATE tidepool)
+
 if(USE_JEMALLOC)
   target_include_directories(fdbserver INTERFACE $<TARGET_PROPERTY:jemalloc::jemalloc, INTERFACE_INCLUDE_DIRECTORIES>)
   target_link_libraries(fdbserver PRIVATE jemalloc::jemalloc)
@@ -230,7 +233,7 @@ endif()
 
 target_link_libraries(fdbserver PUBLIC fdbctl)
 
-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
                                      # x-compiling.
   add_subdirectory(bench/coroflow EXCLUDE_FROM_ALL)
 endif()

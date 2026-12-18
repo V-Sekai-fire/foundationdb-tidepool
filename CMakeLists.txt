@@ -275,6 +275,7 @@ include(AddFdbUnitTest)
 include(CompileBoost)
 include(GetFmt)
 include(GetMsgpack)
+option(BUILD_BENCHMARKS "Build the C++ benchmarks, which pull in googlebenchmark" OFF)
 add_subdirectory(contrib)
 add_subdirectory(flow)
 add_subdirectory(fdbrpc)
@@ -291,6 +292,9 @@ if(NOT WIN32)
   endif()
 endif()
 add_subdirectory(fdbbackup)
+# The game: Tidepool on FoundationDB, the MMO server challenge's core. Built in this tree so a run.sh has
+# one build to point at, not two.
+add_subdirectory(layers/tidepool/game)
 add_subdirectory(tests)
 if(WITH_PYTHON AND WITH_C_BINDING)
   if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when

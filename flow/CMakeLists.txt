@@ -172,7 +172,7 @@ else()
 endif()
 target_link_libraries(mkcert PUBLIC flow)
 
-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
                                      # x-compiling.
   add_subdirectory(bench EXCLUDE_FROM_ALL)
 endif()
