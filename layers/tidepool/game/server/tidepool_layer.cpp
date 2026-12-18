@@ -210,7 +210,7 @@ Future<Void> run(int argc, char** argv, const std::string& clusterFile) {
 	// createDatabase takes the name of a cluster *file*, not the connection string fdbserver resolved from
 	// it, so the role reads -C itself rather than using what the server passed down.
 	std::string clusterFileName =
-	    argumentValue(argc, argv, "--cluster-file", argumentValue(argc, argv, "-C", clusterFile));
+	    argumentValue(argc, argv, "--cluster-file", argumentValue(argc, argv, "-C", clusterFile.c_str()));
 
 	FdbLayer fdb; // opened inside runTicks, on the network thread (createDatabase requires it)
 	Udp udp;
