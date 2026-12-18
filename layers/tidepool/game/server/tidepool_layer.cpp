@@ -207,6 +207,11 @@ Future<Void> run(int argc, char** argv, const std::string& clusterFile) {
 		    .detail("Reason", error.what());
 		co_return;
 	}
+	// createDatabase takes the name of a cluster *file*, not the connection string fdbserver resolved from
+	// it, so the role reads -C itself rather than using what the server passed down.
+	std::string clusterFileName =
+	    argumentValue(argc, argv, "--cluster-file", argumentValue(argc, argv, "-C", clusterFile));
+
 	FdbLayer fdb; // opened inside runTicks, on the network thread (createDatabase requires it)
 	Udp udp;
 	if (!udp.start("0.0.0.0", (uint16_t)port, portCount)) {
@@ -233,7 +238,7 @@ Future<Void> run(int argc, char** argv, const std::string& clusterFile) {
 	ServerMetrics metrics(serverId, &world);
 	// The world's rows outlive this frame, and the loop outlives the world: the role runs until the process
 	// is asked to stop, so this awaits a future that never completes and keeps fdb, udp and world alive.
-	co_await runTicks(&world, &udp, &metrics, &fdb, clusterFile, serverId);
+	co_await runTicks(&world, &udp, &metrics, &fdb, clusterFileName, serverId);
 	co_return;
 }
 
