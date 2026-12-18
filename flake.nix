@@ -9,25 +9,25 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
       fdbVersion = "8.0.1";
       fdbRev = "9aaa93799b2b897c518ce6ffc91d8ed129c9a6d4"; # the 8.0.1 tag
-      forSystem = system:
+      fdbRevision = "9aaa93799b2b897c518ce6ffc91d8ed129c9a6d4"; # upstream's 8.0.1 tag
+      fdbHash = "sha256-1lwsm4z67ynba9dkyynk1nyhd86l4s90aki53bbhv59cv6prza6w";
+
+      # Upstream FoundationDB is an input, not a copy kept in this repository. Change the revision and the
+      # patch in patches/ is what has to be rechecked against it.
+      toolchainFor = system:
         let
           pkgs = import nixpkgs { inherit system; };
-
-          # Upstream FoundationDB is an input, not a copy in this repository: the tree here is the game
-          # and the eight files of FoundationDB it changes, and the database arrives from the release it
-          # is built against. Change fdbRev and the patches below are what has to be rechecked.
           foundationdb = pkgs.fetchFromGitHub {
             owner = "apple";
             repo = "foundationdb";
-            rev = fdbRev;
-            hash = "sha256-1lwsm4z67ynba9dkyynk1nyhd86l4s90aki53bbhv59cv6prza6w";
+            rev = fdbRevision;
+            hash = fdbHash;
           };
-
-          # The assembled tree: upstream's release, the game dropped into layers/, and the changes the
-          # game needs in FoundationDB's own build and role dispatch.
+          # The assembled tree: the release, the game in layers/, and the changes the game needs in
+          # FoundationDB's own build and role dispatch.
           tidepoolSrc = pkgs.stdenv.mkDerivation {
             pname = "tidepool-src";
-            version = fdbVersion;
+            version = "8.0.1";
             src = ./.;
             nativeBuildInputs = [ pkgs.git pkgs.patch ];
             buildPhase = ''
@@ -46,24 +46,38 @@
             '';
           };
         in
+        { inherit pkgs tidepoolSrc; };
+
+    in
+    {
+      devShells = forAllSystems (system:
+        let
+          t = toolchainFor system;
+        in
         {
-          devShell = pkgs.mkShell {
+          default = t.pkgs.mkShell {
             name = "tidepool-dev";
             packages = [
-              pkgs.cmake pkgs.ninja pkgs.git pkgs.patch pkgs.pkg-config
-              pkgs.jemalloc pkgs.openssl pkgs.zlib pkgs.lz4 pkgs.bzip2
-              pkgs.boost pkgs.lld pkgs.mold pkgs.sccache pkgs.python3
+              t.pkgs.cmake t.pkgs.ninja t.pkgs.git t.pkgs.patch t.pkgs.pkg-config
+              t.pkgs.jemalloc t.pkgs.openssl t.pkgs.zlib t.pkgs.lz4 t.pkgs.bzip2
+              t.pkgs.boost t.pkgs.lld t.pkgs.mold t.pkgs.sccache t.pkgs.python3
             ];
             CMAKE_C_COMPILER_LAUNCHER = "sccache";
             CMAKE_CXX_COMPILER_LAUNCHER = "sccache";
           };
+        });
 
-          packages.default = pkgs.stdenv.mkDerivation {
+      packages = forAllSystems (system:
+        let
+          t = toolchainFor system;
+        in
+        {
+          default = t.pkgs.stdenv.mkDerivation {
             pname = "tidepool";
-            version = fdbVersion;
-            src = tidepoolSrc;
-            nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.mold ];
-            buildInputs = [ pkgs.jemalloc pkgs.openssl pkgs.zlib pkgs.lz4 pkgs.bzip2 ];
+            version = "8.0.1";
+            src = t.tidepoolSrc;
+            nativeBuildInputs = [ t.pkgs.cmake t.pkgs.ninja t.pkgs.mold ];
+            buildInputs = [ t.pkgs.jemalloc t.pkgs.openssl t.pkgs.zlib t.pkgs.lz4 t.pkgs.bzip2 ];
             cmakeFlags = [
               "-DCMAKE_BUILD_TYPE=Release"
               "-DWITH_ROCKSDB=ON"
@@ -79,7 +93,7 @@
               runHook preInstall
               mkdir -p $out/bin $out/share/tidepool
               cp build/bin/fdbserver build/bin/fdbcli build/bin/tidepool_bot build/bin/ws_bridge $out/bin/
-              # The binaries carry compressed debug sections; stripping is most of the size.
+              # The binaries carry compressed debug sections; stripping is most of their size.
               strip --strip-debug $out/bin/* || true
               cp -r $src/layers/tidepool/game/web $out/share/tidepool/web
               cp -r $src/layers/tidepool/game/data $out/share/tidepool/data
@@ -87,7 +101,6 @@
               runHook postInstall
             '';
           };
-        };
-    in
-    forAllSystems (system: (forSystem system) // { devShells.default = (forSystem system).devShell; });
+        });
+    };
 }
