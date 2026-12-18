@@ -1,5 +1,5 @@
 {
-  description = "Tidepool on FoundationDB: the MMO server challenge's fishing game, and the database its world lives in";
+  description = "Tidepool: the MMO server challenge's fishing game, as a FoundationDB layer";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
 
@@ -7,69 +7,87 @@
     let
       systems = [ "x86_64-linux" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
-    in
-    {
-      devShells = forAllSystems (system:
+      fdbVersion = "8.0.1";
+      fdbRev = "9aaa93799b2b897c518ce6ffc91d8ed129c9a6d4"; # the 8.0.1 tag
+      forSystem = system:
         let
           pkgs = import nixpkgs { inherit system; };
+
+          # Upstream FoundationDB is an input, not a copy in this repository: the tree here is the game
+          # and the eight files of FoundationDB it changes, and the database arrives from the release it
+          # is built against. Change fdbRev and the patches below are what has to be rechecked.
+          foundationdb = pkgs.fetchFromGitHub {
+            owner = "apple";
+            repo = "foundationdb";
+            rev = fdbRev;
+            hash = "sha256-1lwsm4z67ynba9dkyynk1nyhd86l4s90aki53bbhv59cv6prza6w";
+          };
+
+          # The assembled tree: upstream's release, the game dropped into layers/, and the changes the
+          # game needs in FoundationDB's own build and role dispatch.
+          tidepoolSrc = pkgs.stdenv.mkDerivation {
+            pname = "tidepool-src";
+            version = fdbVersion;
+            src = ./.;
+            nativeBuildInputs = [ pkgs.git pkgs.patch ];
+            buildPhase = ''
+              runHook preBuild
+              cp -r --no-preserve=mode ${foundationdb} upstream
+              chmod -R u+w upstream
+              patch -p1 -d upstream < $src/patches/0001-fdb-core.patch
+              mkdir -p upstream/layers
+              cp -r --no-preserve=mode $src/layers/tidepool upstream/layers/tidepool
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              cp -r upstream $out
+              runHook postInstall
+            '';
+          };
         in
         {
-          # The toolchain the tree builds with: gcc 16 (C++20 coroutines), cmake and ninja, the libraries
-          # FoundationDB's configure requires, and the two things that make iterating bearable — sccache
-          # for the objects and mold for the link.
-          default = pkgs.mkShell {
+          devShell = pkgs.mkShell {
             name = "tidepool-dev";
             packages = [
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.git
-              pkgs.pkg-config
-              pkgs.jemalloc
-              pkgs.openssl
-              pkgs.zlib
-              pkgs.lz4
-              pkgs.bzip2
-              pkgs.boost
-              pkgs.lld
-              pkgs.mold
-              pkgs.sccache
-              pkgs.python3
+              pkgs.cmake pkgs.ninja pkgs.git pkgs.patch pkgs.pkg-config
+              pkgs.jemalloc pkgs.openssl pkgs.zlib pkgs.lz4 pkgs.bzip2
+              pkgs.boost pkgs.lld pkgs.mold pkgs.sccache pkgs.python3
             ];
             CMAKE_C_COMPILER_LAUNCHER = "sccache";
             CMAKE_CXX_COMPILER_LAUNCHER = "sccache";
           };
-        });
 
-      packages = forAllSystems (system:
-        let
-          pkgs = import nixpkgs { inherit system; };
-        in
-        {
-          default = pkgs.stdenv.mkDerivation {
+          packages.default = pkgs.stdenv.mkDerivation {
             pname = "tidepool";
-            version = "0.1.0";
-            src = ./.;
+            version = fdbVersion;
+            src = tidepoolSrc;
             nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.mold ];
             buildInputs = [ pkgs.jemalloc pkgs.openssl pkgs.zlib pkgs.lz4 pkgs.bzip2 ];
             cmakeFlags = [
               "-DCMAKE_BUILD_TYPE=Release"
-              "-DWITH_ROCKSDB=OFF"
+              "-DWITH_ROCKSDB=ON"
               "-DWITH_SWIFT=OFF"
               "-DBUILD_TESTING=OFF"
+              "-DBUILD_BENCHMARKS=OFF"
+              "-DBUILD_C_BINDING=OFF"
+              "-DBUILD_PYTHON_BINDING=OFF"
               "-DWITH_TLS=ON"
               "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold"
             ];
             installPhase = ''
               runHook preInstall
-              mkdir -p "$out/bin" "$out/web"
-              cp "$(find . -name fdbserver -type f -perm -u+x | head -1)" "$out/bin/"
-              cp "$(find . -name fdbcli -type f -perm -u+x | head -1)" "$out/bin/"
-              cp "$(find . -name tidepool_server -type f -perm -u+x | head -1)" "$out/bin/"
-              cp "$(find . -name ws_bridge -type f -perm -u+x | head -1)" "$out/bin/"
-              cp -r layers/tidepool/game/web/. "$out/web/"
+              mkdir -p $out/bin $out/share/tidepool
+              cp build/bin/fdbserver build/bin/fdbcli build/bin/tidepool_bot build/bin/ws_bridge $out/bin/
+              # The binaries carry compressed debug sections; stripping is most of the size.
+              strip --strip-debug $out/bin/* || true
+              cp -r $src/layers/tidepool/game/web $out/share/tidepool/web
+              cp -r $src/layers/tidepool/game/data $out/share/tidepool/data
+              cp $src/layers/tidepool/game/terrain.txt $out/share/tidepool/
               runHook postInstall
             '';
           };
-        });
-    };
+        };
+    in
+    forAllSystems (system: (forSystem system) // { devShells.default = (forSystem system).devShell; });
 }

@@ -27,7 +27,20 @@ if command -v g++ >/dev/null; then
   fi
 fi
 
-cmake -G Ninja -B build -S . \
+# Upstream FoundationDB is an input, not a copy kept in this repository: the tree here is the game and the
+# eight files of FoundationDB it changes. Assemble the tree the build reads -- the release, the game in
+# layers/, and the changes -- so a checkout builds without carrying 2,600 files of someone else's code.
+FDB_TAG=8.0.1
+if [ ! -f upstream/CMakeLists.txt ]; then
+  rm -rf upstream
+  git clone -q --depth=1 --branch "$FDB_TAG" https://github.com/apple/foundationdb.git upstream
+fi
+# --forward makes a second run a no-op rather than a failure, so rebuilding does not need the tree cleaned.
+patch -p1 -d upstream --forward < patches/0001-fdb-core.patch
+rm -rf upstream/layers/tidepool
+cp -r layers/tidepool upstream/layers/tidepool
+
+cmake -G Ninja -B build -S upstream \
   -DCMAKE_BUILD_TYPE=Release \
   -DWITH_ROCKSDB=ON \
    -DWITH_SWIFT=OFF \
@@ -36,7 +49,7 @@ cmake -G Ninja -B build -S . \
   -DBUILD_PYTHON_BINDING=OFF -DBUILD_C_BINDING=OFF -DBUILD_JAVA_BINDING=OFF -DBUILD_GO_BINDING=OFF -DBUILD_RUBY_BINDING=OFF \
   -DWITH_TLS=ON \
   -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold 2>/dev/null || \
-cmake -G Ninja -B build -S . -DCMAKE_BUILD_TYPE=Release -DWITH_ROCKSDB=ON -DWITH_SWIFT=OFF \
+cmake -G Ninja -B build -S upstream -DCMAKE_BUILD_TYPE=Release -DWITH_ROCKSDB=ON -DWITH_SWIFT=OFF \
   -DBUILD_TESTING=OFF -DBENCHMARK_ENABLE_TESTING=OFF -DWITH_DOCUMENTATION=OFF -DWITH_TLS=ON \
   -DBUILD_PYTHON_BINDING=OFF -DBUILD_C_BINDING=OFF
 

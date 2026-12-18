@@ -1,0 +1,207 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 15301bfbc2..2d3ea90fb2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -275,6 +275,7 @@ include(AddFdbUnitTest)
+ include(CompileBoost)
+ include(GetFmt)
+ include(GetMsgpack)
++option(BUILD_BENCHMARKS "Build the C++ benchmarks, which pull in googlebenchmark" OFF)
+ add_subdirectory(contrib)
+ add_subdirectory(flow)
+ add_subdirectory(fdbrpc)
+@@ -291,6 +292,9 @@ if(NOT WIN32)
+   endif()
+ endif()
+ add_subdirectory(fdbbackup)
++# The game: Tidepool on FoundationDB, the MMO server challenge's core. Built in this tree so a run.sh has
++# one build to point at, not two.
++add_subdirectory(layers/tidepool/game)
+ add_subdirectory(tests)
+ if(WITH_PYTHON AND WITH_C_BINDING)
+   if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+diff --git a/cmake/FDBComponents.cmake b/cmake/FDBComponents.cmake
+index a8daf9b353..db07d39624 100644
+--- a/cmake/FDBComponents.cmake
++++ b/cmake/FDBComponents.cmake
+@@ -34,6 +34,13 @@ set(OPENSSL_USE_STATIC_LIBS TRUE)
+ if (WIN32)
+   set(OPENSSL_MSVC_STATIC_RT ON)
+ endif()
++# Debian and Ubuntu ship the static OpenSSL archives this asks for; Nix's OpenSSL builds only the
++# shared ones, and a static search there fails outright. Link the shared libraries when no static
++# archive is on the search path, so the tree configures on both.
++find_library(OPENSSL_CRYPTO_ARCHIVE NAMES libcrypto.a)
++if (OPENSSL_USE_STATIC_LIBS AND NOT OPENSSL_CRYPTO_ARCHIVE)
++  set(OPENSSL_USE_STATIC_LIBS FALSE)
++endif()
+ # SSL requires ZLIB
+ find_package(ZLIB REQUIRED)
+ find_package(OpenSSL REQUIRED)
+diff --git a/fdbcli/CMakeLists.txt b/fdbcli/CMakeLists.txt
+index 8c35222b6a..66cd1529ad 100644
+--- a/fdbcli/CMakeLists.txt
++++ b/fdbcli/CMakeLists.txt
+@@ -23,7 +23,11 @@ if(NOT OPEN_FOR_IDE)
+ endif()
+ 
+ if (NOT WIN32 AND NOT OPEN_FOR_IDE)
+-  add_dependencies(fdbcli external_client)
++  # external_client is the C binding's separately-linked copy of the client, and the binding is optional:
++  # a build without it has no such target to depend on.
++  if(TARGET external_client)
++    add_dependencies(fdbcli external_client)
++  endif()
+ 
+   if(NOT USE_ASAN)
+     # TODO: this is known to fail with ASAN, fix needed
+diff --git a/fdbclient/CMakeLists.txt b/fdbclient/CMakeLists.txt
+index fd7252768c..abe1900711 100644
+--- a/fdbclient/CMakeLists.txt
++++ b/fdbclient/CMakeLists.txt
+@@ -172,7 +172,7 @@ add_flow_target(EXECUTABLE NAME fdbclient_test SRCS fdbclient_test.cpp)
+ register_fdb_unit_tests(fdbclient_test SIMULATION)
+ target_link_libraries(fdbclient_test PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,fdbclient>" rapidxml)
+ 
+-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
++if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+                                      # x-compiling.
+   add_subdirectory(bench EXCLUDE_FROM_ALL)
+ endif()
+diff --git a/fdbrpc/CMakeLists.txt b/fdbrpc/CMakeLists.txt
+index f4aea2550e..09d064af5f 100644
+--- a/fdbrpc/CMakeLists.txt
++++ b/fdbrpc/CMakeLists.txt
+@@ -101,7 +101,7 @@ endif()
+ 
+ target_compile_definitions(fdbrpc_sampling PRIVATE -DENABLE_SAMPLING)
+ 
+-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
++if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+                                      # x-compiling.
+   add_subdirectory(bench EXCLUDE_FROM_ALL)
+ endif()
+diff --git a/fdbserver/CMakeLists.txt b/fdbserver/CMakeLists.txt
+index 7ec266e890..efd64b8285 100644
+--- a/fdbserver/CMakeLists.txt
++++ b/fdbserver/CMakeLists.txt
+@@ -204,6 +204,9 @@ else()
+   target_link_libraries(fdbserver PRIVATE fdbclient sqlite)
+ endif()
+ 
++# The game is a layer over this cluster, run with `-r tidepool`.
++target_link_libraries(fdbserver PRIVATE tidepool)
++
+ if(USE_JEMALLOC)
+   target_include_directories(fdbserver INTERFACE $<TARGET_PROPERTY:jemalloc::jemalloc, INTERFACE_INCLUDE_DIRECTORIES>)
+   target_link_libraries(fdbserver PRIVATE jemalloc::jemalloc)
+@@ -230,7 +233,7 @@ endif()
+ 
+ target_link_libraries(fdbserver PUBLIC fdbctl)
+ 
+-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
++if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+                                      # x-compiling.
+   add_subdirectory(bench/coroflow EXCLUDE_FROM_ALL)
+ endif()
+diff --git a/fdbserver/fdbserver.cpp b/fdbserver/fdbserver.cpp
+index 47f46b3c0b..eefb6a591e 100644
+--- a/fdbserver/fdbserver.cpp
++++ b/fdbserver/fdbserver.cpp
+@@ -60,6 +60,7 @@
+ #include "fdbserver/core/MoveKeys.h"
+ #include "fdbserver/core/Knobs.h"
+ #include "fdbserver/kvstore/KVFileUtils.h"
++#include "tidepool_layer.hpp"
+ #include "fdbserver/core/ServerDBInfo.h"
+ #include "fdbserver/core/FDBSimulationPolicy.h"
+ #include "fdbserver/tester/TestEncryptionUtils.h"
+@@ -133,7 +134,11 @@ enum {
+ 	OPT_TRACE_FORMAT, OPT_WHITELIST_BINPATH, OPT_BLOB_CREDENTIALS, OPT_PROXY, OPT_DEPRECATED_CONFIG_PATH, OPT_DEPRECATED_USE_TEST_CONFIG_DB, OPT_DEPRECATED_NO_CONFIG_DB, OPT_FAULT_INJECTION, OPT_PROFILER, OPT_PRINT_SIMTIME,
+ 	OPT_IP_TRUSTED_MASK,
+ 	OPT_NEW_CLUSTER_KEY, OPT_AUTHZ_PUBLIC_KEY_FILE, OPT_USE_FUTURE_PROTOCOL_VERSION, OPT_CONSISTENCY_CHECK_URGENT_MODE,
+-	OPT_MOCKS3_PERSISTENCE_DIR
++	OPT_MOCKS3_PERSISTENCE_DIR,
++	// The game's own, read by the tidepool role. They are fdbserver options because fdbserver rejects an
++	// unknown one before the role ever sees the command line.
++	OPT_TIDEPOOL_PORT, OPT_TIDEPOOL_PORTS, OPT_TIDEPOOL_DATA, OPT_TIDEPOOL_TERRAIN, OPT_TIDEPOOL_PROC, OPT_TIDEPOOL_NPROC,
++	OPT_TIDEPOOL_NO_RELAY, OPT_TIDEPOOL_TRACE_DIR
+ };
+ 
+ CSimpleOpt::SOption g_rgOptions[] = {
+@@ -143,6 +148,14 @@ CSimpleOpt::SOption g_rgOptions[] = {
+ 	{ OPT_SEEDCONNSTRING,        "--seed-connection-string",    SO_REQ_SEP },
+ 	{ OPT_ROLE,                  "-r",                          SO_REQ_SEP },
+ 	{ OPT_ROLE,                  "--role",                      SO_REQ_SEP },
++	{ OPT_TIDEPOOL_PORT,         "--port",                      SO_REQ_SEP },
++	{ OPT_TIDEPOOL_PORTS,        "--ports",                     SO_REQ_SEP },
++	{ OPT_TIDEPOOL_DATA,         "--data",                      SO_REQ_SEP },
++	{ OPT_TIDEPOOL_TERRAIN,      "--terrain",                   SO_REQ_SEP },
++	{ OPT_TIDEPOOL_PROC,         "--proc",                      SO_REQ_SEP },
++	{ OPT_TIDEPOOL_NPROC,        "--nproc",                     SO_REQ_SEP },
++	{ OPT_TIDEPOOL_NO_RELAY,     "--no-relay",                  SO_REQ_SEP },
++	{ OPT_TIDEPOOL_TRACE_DIR,    "--trace-directory",           SO_REQ_SEP },
+ 	{ OPT_PUBLICADDR,            "-p",                          SO_REQ_SEP },
+ 	{ OPT_PUBLICADDR,            "--public-address",            SO_REQ_SEP },
+ 	{ OPT_LISTEN,                "-l",                          SO_REQ_SEP },
+@@ -988,6 +1001,7 @@ enum class ServerRole {
+ 	Simulation,
+ 	SkipListTest,
+ 	Test,
++	Tidepool,
+ 	VersionedMapTest,
+ 	UnitTests
+ };
+@@ -1230,6 +1244,18 @@ private:
+ 				allowList.addTrustedSubnet(args.OptionArg());
+ 				break;
+ 			}
++			// The game's options are accepted here and read by the tidepool role from the same argv: a
++			// switch case per option exists so the parser does not reject the command line before the role
++			// sees it. Storing them twice would only give the two readers a chance to disagree.
++			case OPT_TIDEPOOL_PORT:
++			case OPT_TIDEPOOL_PORTS:
++			case OPT_TIDEPOOL_DATA:
++			case OPT_TIDEPOOL_TERRAIN:
++			case OPT_TIDEPOOL_PROC:
++			case OPT_TIDEPOOL_NPROC:
++			case OPT_TIDEPOOL_NO_RELAY:
++			case OPT_TIDEPOOL_TRACE_DIR:
++				break;
+ 			case OPT_VERSION:
+ 				printVersion();
+ 				flushAndExit(FDB_EXIT_SUCCESS);
+@@ -1275,6 +1301,8 @@ private:
+ 					role = ServerRole::ConsistencyCheckUrgent;
+ 				else if (!strcmp(sRole, "unittests"))
+ 					role = ServerRole::UnitTests;
++				else if (!strcmp(sRole, "tidepool"))
++					role = ServerRole::Tidepool;
+ 				else if (!strcmp(sRole, "changeclusterkey"))
+ 					role = ServerRole::ChangeClusterKey;
+ 				else if (!strcmp(sRole, "mocks3server"))
+@@ -2422,6 +2450,11 @@ int main(int argc, char* argv[]) {
+ 			printf("Starting MockS3Server on %s\n", opts.publicAddresses.address.toString().c_str());
+ 			f = stopAfter(startMockS3ServerReal(opts.publicAddresses.address, opts.mocks3PersistenceDir));
+ 			g_network->run();
++		} else if (role == ServerRole::Tidepool) {
++			// The game is a layer over this cluster: the world's rows are the database's keys, so the role
++			// needs no recruitment of its own and runs in the loop fdbserver already has.
++			f = stopAfter(tidepool::run(argc, argv, opts.connectionFile->getConnectionString().toString()));
++			g_network->run();
+ 		}
+ 
+ 		int rc = FDB_EXIT_SUCCESS;
+diff --git a/flow/CMakeLists.txt b/flow/CMakeLists.txt
+index 63acc647bd..f04b9bb044 100644
+--- a/flow/CMakeLists.txt
++++ b/flow/CMakeLists.txt
+@@ -172,7 +172,7 @@ else()
+ endif()
+ target_link_libraries(mkcert PUBLIC flow)
+ 
+-if(NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
++if(BUILD_BENCHMARKS AND NOT FOUNDATIONDB_CROSS_COMPILING) # FIXME(swift): make this work when
+                                      # x-compiling.
+   add_subdirectory(bench EXCLUDE_FROM_ALL)
+ endif()
