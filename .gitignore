@@ -115,3 +115,6 @@ temp/
 *.aider*
 *.fdq
 .claude/
+
+# The running database: a single-node cluster writes here every tick.
+/run/

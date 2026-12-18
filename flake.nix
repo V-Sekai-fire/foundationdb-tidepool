@@ -10,7 +10,7 @@
       fdbVersion = "8.0.1";
       fdbRev = "9aaa93799b2b897c518ce6ffc91d8ed129c9a6d4"; # the 8.0.1 tag
       fdbRevision = "9aaa93799b2b897c518ce6ffc91d8ed129c9a6d4"; # upstream's 8.0.1 tag
-      fdbHash = "sha256-1lwsm4z67ynba9dkyynk1nyhd86l4s90aki53bbhv59cv6prza6w";
+      fdbHash = "sha256-0fl6pq530wjalm792xzmf07rz4ra3yzgafi3nxdzcmhi0fgkzcri";
 
       # Upstream FoundationDB is an input, not a copy kept in this repository. Change the revision and the
       # patch in patches/ is what has to be rechecked against it.
